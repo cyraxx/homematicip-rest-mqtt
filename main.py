@@ -3,6 +3,8 @@ import argparse
 import asyncio
 import logging
 import random
+import time
+import urllib.request
 
 import aiomqtt
 
@@ -24,6 +26,8 @@ parser.add_argument('--username', help="Username for the MQTT server")
 parser.add_argument('--password', help="Password for the MQTT server")
 parser.add_argument('--debug', action="store_true", help="Enable debug logging")
 parser.add_argument('--no-publish', action="store_true", help="Don't actually publish messages (log only)")
+parser.add_argument('--heartbeat-url', help="URL to call regularly while all connections are up (e.g. Uptime Kuma push URL)")
+parser.add_argument('--heartbeat-interval', type=int, default=300, help="Seconds between heartbeats (default: 300)")
 args = parser.parse_args()
 
 if args.debug:
@@ -56,7 +60,7 @@ async def main():
         ) as client:
             mqtt_client = client
 
-            await setup_mqtt_client(client)
+            message_task = await setup_mqtt_client(client)
             logger.info("MQTT connected, enabling Homematic events")
 
             # Set up homematic event handling
@@ -65,14 +69,28 @@ async def main():
 
             logger.info("Running")
 
-            # Keep the client running
+            # Keep the client running, send heartbeats as long as both connections are up
+            next_heartbeat = time.monotonic()
             while True:
                 await asyncio.sleep(1)
+                if args.heartbeat_url and not message_task.done() and home.websocket_is_connected():
+                    if time.monotonic() >= next_heartbeat:
+                        next_heartbeat = time.monotonic() + args.heartbeat_interval
+                        await send_heartbeat()
 
     except aiomqtt.MqttError as error:
         logger.error(f"Error connecting to MQTT server: {error}")
     except asyncio.exceptions.CancelledError:
         return
+
+
+async def send_heartbeat():
+    try:
+        response = await asyncio.to_thread(urllib.request.urlopen, args.heartbeat_url, timeout=10)
+        response.close()
+        logger.debug("Heartbeat sent")
+    except Exception as ex:
+        logger.warning(f"Failed to send heartbeat: {ex}")
 
 
 async def setup_mqtt_client(mqtt_client):
@@ -89,8 +107,8 @@ async def setup_mqtt_client(mqtt_client):
     for device in home.devices:
         await process_homematic_payload(device)
 
-    # Start message handler as a background task
-    asyncio.create_task(handle_mqtt_messages(mqtt_client))
+    # Start message handler as a background task, it ends when the MQTT connection is lost
+    return asyncio.create_task(handle_mqtt_messages(mqtt_client))
 
 
 async def handle_mqtt_messages(mqtt_client):

@@ -21,6 +21,11 @@ Then simply run `main.py --server <ip of your MQTT server>`, add `--debug` if yo
 
 To run as a daemon using systemd, see `homematicip-rest-mqtt.service` for a starting point.
 
+To monitor the bridge with [Uptime Kuma](https://github.com/louislam/uptime-kuma), create a monitor of type "Push" and
+pass its URL using `--heartbeat-url "<push URL>"`. The URL is called every 5 minutes (change with `--heartbeat-interval`)
+as long as both the MQTT and the Homematic IP connection are up. Set the heartbeat interval in Uptime Kuma to a higher
+value, e.g. 600 seconds, so that a single automatic restart doesn't trigger an alert.
+
 # Supported devices
 
 ## Home (alarm state)

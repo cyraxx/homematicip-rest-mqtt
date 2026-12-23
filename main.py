@@ -3,6 +3,8 @@ import argparse
 import asyncio
 import logging
 import random
+import sys
+import time
 
 import aiomqtt
 
@@ -16,6 +18,10 @@ from homematicip.base.enums import DoorCommand
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger()
+
+# Exit if the Homematic websocket has been down for this many seconds (shorter outages are left to the library's own
+# reconnect logic)
+WEBSOCKET_TIMEOUT = 120
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--server', required=True, help="Address of the MQTT server")
@@ -56,7 +62,7 @@ async def main():
         ) as client:
             mqtt_client = client
 
-            await setup_mqtt_client(client)
+            message_task = await setup_mqtt_client(client)
             logger.info("MQTT connected, enabling Homematic events")
 
             # Set up homematic event handling
@@ -65,12 +71,20 @@ async def main():
 
             logger.info("Running")
 
-            # Keep the client running
-            while True:
+            # Keep running until a connection is lost, then exit so that systemd can start a fresh process
+            last_connected = time.monotonic()
+            while not message_task.done():
                 await asyncio.sleep(1)
+                if home.websocket_is_connected():
+                    last_connected = time.monotonic()
+                elif time.monotonic() - last_connected > WEBSOCKET_TIMEOUT:
+                    raise ConnectionError(f"Homematic websocket down for more than {WEBSOCKET_TIMEOUT} seconds")
 
-    except aiomqtt.MqttError as error:
-        logger.error(f"Error connecting to MQTT server: {error}")
+            await message_task  # raises MqttError if the MQTT connection was lost
+
+    except (aiomqtt.MqttError, ConnectionError) as error:
+        logger.error(f"Connection failed, exiting: {error}")
+        sys.exit(1)
     except asyncio.exceptions.CancelledError:
         return
 
@@ -89,8 +103,8 @@ async def setup_mqtt_client(mqtt_client):
     for device in home.devices:
         await process_homematic_payload(device)
 
-    # Start message handler as a background task
-    asyncio.create_task(handle_mqtt_messages(mqtt_client))
+    # Start message handler as a background task, it ends when the MQTT connection is lost
+    return asyncio.create_task(handle_mqtt_messages(mqtt_client))
 
 
 async def handle_mqtt_messages(mqtt_client):

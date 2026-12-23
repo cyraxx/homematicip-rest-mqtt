@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import logging
 import random
+import sys
 import time
 import urllib.request
 
@@ -18,6 +19,10 @@ from homematicip.base.enums import DoorCommand
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger()
+
+# Exit if the Homematic websocket has been down for this many seconds (shorter outages are left to the library's own
+# reconnect logic)
+WEBSOCKET_TIMEOUT = 120
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--server', required=True, help="Address of the MQTT server")
@@ -69,17 +74,24 @@ async def main():
 
             logger.info("Running")
 
-            # Keep the client running, send heartbeats as long as both connections are up
-            next_heartbeat = time.monotonic()
-            while True:
+            # Keep running until a connection is lost, then exit so that systemd can start a fresh process
+            last_connected = time.monotonic()
+            next_heartbeat = last_connected
+            while not message_task.done():
                 await asyncio.sleep(1)
-                if args.heartbeat_url and not message_task.done() and home.websocket_is_connected():
-                    if time.monotonic() >= next_heartbeat:
-                        next_heartbeat = time.monotonic() + args.heartbeat_interval
+                if home.websocket_is_connected():
+                    last_connected = time.monotonic()
+                    if args.heartbeat_url and last_connected >= next_heartbeat:
+                        next_heartbeat = last_connected + args.heartbeat_interval
                         await send_heartbeat()
+                elif time.monotonic() - last_connected > WEBSOCKET_TIMEOUT:
+                    raise ConnectionError(f"Homematic websocket down for more than {WEBSOCKET_TIMEOUT} seconds")
 
-    except aiomqtt.MqttError as error:
-        logger.error(f"Error connecting to MQTT server: {error}")
+            await message_task  # raises MqttError if the MQTT connection was lost
+
+    except (aiomqtt.MqttError, ConnectionError) as error:
+        logger.error(f"Connection failed, exiting: {error}")
+        sys.exit(1)
     except asyncio.exceptions.CancelledError:
         return
 

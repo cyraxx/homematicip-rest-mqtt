@@ -1,2 +1,2 @@
-homematicip>=2.23.1
+homematicip>=2.24.0
 aiomqtt>=2.5.1

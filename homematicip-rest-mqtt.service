@@ -12,6 +12,7 @@ After=multi-user.target
 [Service]
 Type=simple
 Restart=always
+RestartSec=30
 User=pi
 ExecStart=/usr/bin/python3 /home/pi/homematicip-rest-mqtt/main.py --server 127.0.0.1
 WorkingDirectory=/home/pi/homematicip-rest-mqtt

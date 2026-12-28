@@ -20,9 +20,9 @@ from homematicip.base.enums import DoorCommand
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger()
 
-# Exit if the Homematic websocket has been down for this many seconds (shorter outages are left to the library's own
-# reconnect logic)
-WEBSOCKET_TIMEOUT = 120
+# Exit as a last resort if the Homematic websocket has been down for this many seconds. The library reconnects by itself
+# and waits up to 900 seconds between attempts (e.g. after a 429), so this has to be well above that.
+WEBSOCKET_TIMEOUT = 1800
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--server', required=True, help="Address of the MQTT server")
@@ -52,10 +52,8 @@ async def main():
                      "location.")
         return
 
-    await home.init_async(config.access_point, config.auth_token)
-    await home.get_current_state_async()
-
     try:
+        # Connect to MQTT first, so that restarts while the MQTT server is down don't cause any Homematic cloud calls
         async with aiomqtt.Client(
             hostname=args.server,
             port=args.port,
@@ -64,6 +62,9 @@ async def main():
             identifier=client_id
         ) as client:
             mqtt_client = client
+
+            await home.init_async(config.access_point, config.auth_token)
+            await home.get_current_state_async()
 
             message_task = await setup_mqtt_client(client)
             logger.info("MQTT connected, enabling Homematic events")
